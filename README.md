@@ -17,7 +17,7 @@ My working repo for learning **smart contract security** — auditing Solidity, 
 | 5–9 | Section 4 — Puppy Raffle Audit | ✅ Complete | Slither & Aderyn static analysis, DoS proof, ReEntrancy & CEI, weak randomness, overflow & unsafe casting, mishandling of ETH via `selfdestruct`, `@AUDIT` question tagging, competitive audit submission, 17 findings written up | [**Section 4 notes →**](04-raffle_audit/README.md) · [**Report PDF →**](04-raffle_audit/audit_data/report.pdf) |
 | 10–16 | Section 5 — TSwap Audit | ✅ Complete | Client onboarding, AMMs vs order books, liquidity pools, constant product formula, LP shares & provider risk, `forge coverage`, stateless fuzzing vs invariant testing, handlers & fuzzer wiring, Slither + Aderyn triage, manual review, 22 findings (2 High, 2 Medium, 1 Low, 17 Informational), 5 PoC tests + invariant suite, full report set | [**Section 5 notes →**](05-tswap_audit/README.md) · [**Report PDF →**](05-tswap_audit/audit_data/report.pdf) |
 | 17–22 | Section 6 — Thunder Loan Audit | ✅ Complete | Client onboarding, flash loans & arbitrage, upgradeable protocol, commit hash check, static analysis first (Slither: 26 contracts / 7 results, Aderyn: 2 High / 9 Low) and re-run for verification, interface + protocol manual review, failure to initialize, fee denomination bug, deposit fee inflation, upgrade storage-layout Medium, 13 findings (2 High 🔴, 1 Medium, 1 Low, 3 Questions, 6 Informational) with 5 PoC tests, full report set | [**Section 6 notes →**](06-thunder_loan/README.md) · [**Report PDF →**](06-thunder_loan/audit_data/report.pdf) |
-| 23–24 | Section 7 — Boss Bridge Audit | 🚧 In Progress | Client onboarding, L2 ↔ L1 bridging theory (escrow on deposit, attestation on withdrawal), `audit-by-ayaan` branch cut from `main` because the listed commit hash is stale, static analysis first (Slither: 22 contracts / 100 detectors / 13 results, Aderyn: 1 High / 10 Low), known issues reviewed, manual review started, signature verification with `v`/`r`/`s` and `ecrecover`, `create` on zkSync cannot deploy arbitrary bytecode, 3 findings (1 High 🔴, 2 Informational) | [**Section 7 notes →**](07-bridge_audit/README.md) |
+| 23–25 | Section 7 — Boss Bridge Audit | ✅ Complete | Client onboarding, L2 ↔ L1 bridging theory (escrow on deposit, attestation on withdrawal), `audit-by-ayaan` branch cut from `main` because the listed commit hash is stale, static analysis first (Slither: 22 contracts / 13 results, Aderyn: 1 High / 10 Low), known issues reviewed, manual review, ECDSA signature verification with `v`/`r`/`s` and `ecrecover`, Poly Network hack, `create` incompatibility with ZKsync Era, arbitrary `from`, vault self-deposit infinite mint, signature replay, 10 findings (4 High 🔴, 6 Informational) with 3 PoC tests, full report set | [**Section 7 notes →**](07-bridge_audit/README.md) · [**Report PDF →**](07-bridge_audit/audit_data/report.pdf) |
 
 ---
 
@@ -469,6 +469,27 @@ Full notes: **[Section 7 notes →](07-bridge_audit/README.md)**
 
 ---
 
+## Day 25 — What I learnt
+
+Day 25 closed Section 7: three Highs in the bridge flow, the signature-replay class, and the final report.
+
+- **Bridges are hacked at the verification layer.** The Poly Network hack is the reference, and this bridge repeats the pattern: it trusts values it never checked.
+- **A caller-supplied `from` is an authorization hole.** `depositTokensToL2` never compares `from` to `msg.sender`, so anyone can deposit another user's approved tokens and set their own L2 recipient — `H-2`.
+- **Self-transfers still emit events.** The vault already approved the bridge, so `from = address(vault)` makes the transfer a no-op that still fires `Deposit`, and the relayer mints on L2 every time — `H-3`, infinite mint.
+- **A signature proves who, not how many times.** `sendToL1` never marks a signature as used, so one signed withdrawal is replayed in a loop until the vault is empty — `H-4`.
+- **The fix is a nonce.** EIP-712 typed data with `chainId`, a deadline and a nonce (or a used-digest map) makes a signature single-use.
+- **Tool Highs need triage too.** Slither's High on the low-level `target.call` is gated by the signer check, so it went into the personal remarks instead of the findings.
+
+**Proven:** `test_CanExploitFundsOfOtherUsers_AUDIT` (`165301` gas) → the victim's approved tokens are minted to the attacker on L2 · `test_InfiniteMintFromVault_AUDIT` (`475352` gas) → the vault self-deposit mints unlimited L2 tokens · `test_SignatureReplayAttack_AUDIT` (`1308206` gas) → one signature drains the whole vault.
+
+**Section 7 complete:** 10 findings — `H-1` to `H-4` and `I-1` to `I-6` — three PoC tests and a 17-page report.
+
+📄 **Final report: [Boss Bridge audit report (PDF) →](07-bridge_audit/audit_data/report.pdf)** (17 pages)
+
+Full notes: **[Section 7 notes →](07-bridge_audit/README.md)**
+
+---
+
 ## Repo structure
 
 ```
@@ -526,11 +547,15 @@ security/
     │   ├── report.html              # styled single-file report
     │   └── report.pdf               # ✅ final audit report
     └── thunder-loan/                # client repo
-└── 07-bridge_audit/                 # Section 7 — Boss Bridge audit (WIP)
-    ├── README.md                    # full audit write-up (Days 23–24)
+└── 07-bridge_audit/                 # Section 7 — Boss Bridge audit ✅
+    ├── README.md                    # full audit write-up (Days 23–25)
+    ├── SignatureReplay.sol          # teaching example — signature replay
     ├── templates/                   # finding + report templates, onboarding questions, logo
     ├── audit_data/                  # 📤 client-facing deliverables
-    │   └── findings.md              # H-1, I-1, I-2
+    │   ├── findings.md              # H-1…H-4, I-1…I-6
+    │   ├── report.md                # report source
+    │   ├── report.html              # styled single-file report
+    │   └── report.pdf               # ✅ final audit report
     └── boss-bridge/                 # client repo
 ```
 

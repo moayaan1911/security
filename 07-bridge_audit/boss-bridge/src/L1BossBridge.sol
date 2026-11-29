@@ -14,19 +14,19 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.20;
 
-import { IERC20 } from "@openzeppelin/contracts/interfaces/IERC20.sol";
-import { Ownable } from "@openzeppelin/contracts/access/Ownable.sol";
-import { Pausable } from "@openzeppelin/contracts/utils/Pausable.sol";
-import { ReentrancyGuard } from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
-import { MessageHashUtils } from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
-import { ECDSA } from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
-import { SafeERC20 } from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {IERC20} from "@openzeppelin/contracts/interfaces/IERC20.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
+import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {MessageHashUtils} from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
-import { L1Vault } from "./L1Vault.sol";
+import {L1Vault} from "./L1Vault.sol";
 
 contract L1BossBridge is Ownable, Pausable, ReentrancyGuard {
     using SafeERC20 for IERC20;
-
+    // @AUDIT-info:: Should be constant
     uint256 public DEPOSIT_LIMIT = 100_000 ether;
 
     IERC20 public immutable token;
@@ -62,33 +62,46 @@ contract L1BossBridge is Ownable, Pausable, ReentrancyGuard {
      * @notice Locks tokens in the vault and emits a Deposit event
      * the unlock event will trigger the L2 minting process. There are nodes listening
      * for this event and will mint the corresponding tokens on L2. This is a centralized process.
-     * 
+     *
      * @param from The address of the user who is depositing tokens
      * @param l2Recipient The address of the user who will receive the tokens on L2
      * @param amount The amount of tokens to deposit
      */
-    function depositTokensToL2(address from, address l2Recipient, uint256 amount) external whenNotPaused {
+    // @AUDIT-HIGH:: If user A has approved the function, user B can call this function "from" user A address to steal funds!!
+    // @AUDIT-HIGH:: from can be address(vault), the vault already approved the bridge, so it self-transfers and mints infinite L2 tokens!!
+    function depositTokensToL2(
+        address from,
+        address l2Recipient,
+        uint256 amount
+    ) external whenNotPaused {
         if (token.balanceOf(address(vault)) + amount > DEPOSIT_LIMIT) {
             revert L1BossBridge__DepositLimitReached();
         }
         token.safeTransferFrom(from, address(vault), amount);
 
         // Our off-chain service picks up this event and mints the corresponding tokens on L2
+        // @AUDIT-info:: no CEI - event is emitted after the external call, but no state is written after it, so no reentrancy impact
         emit Deposit(from, l2Recipient, amount);
     }
 
     /*
      * @notice This is the function responsible for withdrawing tokens from L2 to L1.
      * Our L2 will have a similar mechanism for withdrawing tokens from L1 to L2.
-     * @notice The signature is required to prevent replay attacks. 
-     * 
+     * @notice The signature is required to prevent replay attacks.
+     *
      * @param to The address of the user who will receive the tokens on L1
      * @param amount The amount of tokens to withdraw
      * @param v The v value of the signature
      * @param r The r value of the signature
      * @param s The s value of the signature
      */
-    function withdrawTokensToL1(address to, uint256 amount, uint8 v, bytes32 r, bytes32 s) external {
+    function withdrawTokensToL1(
+        address to,
+        uint256 amount,
+        uint8 v,
+        bytes32 r,
+        bytes32 s
+    ) external {
         sendToL1(
             v,
             r,
@@ -96,7 +109,10 @@ contract L1BossBridge is Ownable, Pausable, ReentrancyGuard {
             abi.encode(
                 address(token),
                 0, // value
-                abi.encodeCall(IERC20.transferFrom, (address(vault), to, amount))
+                abi.encodeCall(
+                    IERC20.transferFrom,
+                    (address(vault), to, amount)
+                )
             )
         );
     }
@@ -109,16 +125,31 @@ contract L1BossBridge is Ownable, Pausable, ReentrancyGuard {
      * @param s The s value of the signature
      * @param message The message/data to be sent to L1 (can be blank)
      */
-    function sendToL1(uint8 v, bytes32 r, bytes32 s, bytes memory message) public nonReentrant whenNotPaused {
-        address signer = ECDSA.recover(MessageHashUtils.toEthSignedMessageHash(keccak256(message)), v, r, s);
+    // @AUDIT-HIGH:: no nonce or used-digest tracking, so one valid signature can be replayed to drain the vault
+    // @AUDIT-info:: message length is unbounded so gas cost scales with input, but the caller pays it, so it is a self-DoS with no impact on others
+    function sendToL1(
+        uint8 v,
+        bytes32 r,
+        bytes32 s,
+        bytes memory message
+    ) public nonReentrant whenNotPaused {
+        address signer = ECDSA.recover(
+            MessageHashUtils.toEthSignedMessageHash(keccak256(message)),
+            v,
+            r,
+            s
+        );
 
         if (!signers[signer]) {
             revert L1BossBridge__Unauthorized();
         }
 
-        (address target, uint256 value, bytes memory data) = abi.decode(message, (address, uint256, bytes));
+        (address target, uint256 value, bytes memory data) = abi.decode(
+            message,
+            (address, uint256, bytes)
+        );
 
-        (bool success,) = target.call{ value: value }(data);
+        (bool success, ) = target.call{value: value}(data);
         if (!success) {
             revert L1BossBridge__CallFailed();
         }

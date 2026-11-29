@@ -1,6 +1,6 @@
 # Section 7 — Boss Bridge Audit
 
-**Status:** 🚧 Work in progress &nbsp;·&nbsp; **Days:** 23–24 &nbsp;·&nbsp; **Type:** Hands-on audit
+**Status:** ✅ Complete &nbsp;·&nbsp; **Days:** 23–25 &nbsp;·&nbsp; **Type:** Hands-on audit
 **Goal:** Audit Boss Bridge, a centralized L1 ↔ L2 token bridge — onboarding, static analysis first, then the manual review.
 
 ← Back to [Smart Contract Security](../README.md)
@@ -155,4 +155,144 @@ All three in [`audit_data/findings.md`](audit_data/findings.md).
 
 ---
 
-*Days 23–24 of my [smart contract security journey](../README.md). Section 7 — audit in progress.*
+## Day 25 — Three Highs, signature replay & closing the section ✅
+
+### What I learnt
+
+| # | Concept | One-liner |
+|---|---------|-----------|
+| 1 | **Bridges are hacked at verification, not at the token** | The Poly Network bridge hack was a message-verification failure that let value move across chains it should never have crossed. |
+| 2 | **A caller-supplied `from` is an authorization hole** | `depositTokensToL2` never compares `from` to `msg.sender`, so anyone can pull another user's approved tokens and mint them to themselves on L2. |
+| 3 | **Self-transfers still emit events** | `transferFrom(vault, vault, amount)` moves nothing but still fires `Deposit`, and the relayer mints on L2 anyway, so the vault can be "deposited" forever. |
+| 4 | **A signature proves who, not how many times** | Without a nonce or a used-digest check, one valid signature stays valid forever and can be replayed until the vault is empty. |
+| 5 | **EIP-712 makes the payload explicit** | A typed struct with `chainId`, the verifying contract and a nonce is what stops cross-chain and same-chain replay. |
+| 6 | **Three Highs, three root causes** | Two in `depositTokensToL2` and one in `sendToL1`, not one bug counted three times. |
+
+### The Poly Network hack, in one line
+
+The 2021 Poly Network bridge hack lost roughly `$610M` because the cross-chain message verification could be abused, not because a token was broken, which is the same class of bug as every finding below: the bridge trusts something it should have verified.
+
+### The three Highs 🔴
+
+**H-2 — arbitrary `from` in `depositTokensToL2`**
+
+`from` is a parameter and `msg.sender` is never checked, so anyone can deposit another user's approved tokens and point `l2Recipient` at themselves:
+
+```bash
+forge test --mt test_CanExploitFundsOfOtherUsers_AUDIT -vvv
+```
+
+```text
+[PASS] test_CanExploitFundsOfOtherUsers_AUDIT() (gas: 165301)
+```
+
+The victim's balance ends at `0`, the vault holds it, and the emitted `Deposit(user, attacker, amount)` is what mints the same amount to the attacker on L2.
+
+**H-3 — infinite mint from the vault**
+
+The vault already approved the bridge with `type(uint256).max`, so `from = address(vault)` turns the transfer into `transferFrom(vault, vault, amount)`, a no-op that still emits `Deposit` and mints on L2:
+
+```bash
+forge test --mt test_InfiniteMintFromVault_AUDIT -vvv
+```
+
+```text
+[PASS] test_InfiniteMintFromVault_AUDIT() (gas: 475352)
+```
+
+Six calls in the PoC, six `Deposit(vault, attacker, 500e18)` events, and the vault balance never changes.
+
+**H-4 — signature replay in `sendToL1`**
+
+`sendToL1` recovers the signer from `keccak256(message)` and checks `signers[signer]`, but nothing marks the signature as used and the message carries no nonce:
+
+```bash
+forge test --mt test_SignatureReplayAttack_AUDIT -vvv
+```
+
+```text
+[PASS] test_SignatureReplayAttack_AUDIT() (gas: 1308206)
+```
+
+The operator signs one `100e18` withdrawal, and the loop replays the same `v, r, s` until the vault is empty, leaving the attacker with `1100e18`.
+
+### How a signature replay works
+
+**One line:** a signature is proof that the signer approved one exact message, but it carries no "used" flag, so if the contract only checks *who* signed and never records *that this message was processed*, the same signature can be sent again and again.
+
+```javascript
+// the contract recovers the signer and executes, but keeps no record of the signature
+bytes32 digest = MessageHashUtils.toEthSignedMessageHash(keccak256(message));
+address signer = ECDSA.recover(digest, v, r, s);
+
+if (!signers[signer]) revert L1BossBridge__Unauthorized();
+
+// no nonce, no used[digest] check -> this call is valid every time it is sent
+(bool success,) = target.call{value: value}(data);
+```
+
+```javascript
+// the replay itself, the same v, r, s on every iteration
+while (token.balanceOf(address(vault)) > 0) {
+    tokenBridge.withdrawTokensToL1(attacker, amount, v, r, s);
+}
+```
+
+The fix is to make each message single-use: put a nonce (plus `chainId` and a deadline) inside the signed struct, or store `used[digest] = true` before executing so the second submission reverts. The small EIP-712 example in [`SignatureReplay.sol`](SignatureReplay.sol) shows the same flaw in isolation, with a genuine signature being replayed and front-run.
+
+### Before shipping: personal remarks
+
+- **Put the zero address checks back.** The team marks skipped input validation as a known issue, but the check costs one comparison at deployment and prevents a permanently unusable vault.
+- **Pin the compiler and the EVM target deliberately.** With ZKsync Era in the deployment list, the pragma and the EVM version should be a decision, not a default.
+- **Write natspec on every external function and event.** The off-chain relayer depends on the `Deposit` event and the `sendToL1` payload, so those are interface, not comments.
+- **Take these findings as fund-loss paths.** Three of the four Highs move or mint real value.
+- **Definitely add invariant testing.** The suite is unit tests only; invariants over the vault balance, the deposit limit and the signer flow would state these as properties instead of one-off PoCs.
+- **On the Slither High:** it flags the low-level `target.call{value: value}(data)` in `sendToL1`. That call is gated by the signer check, so it is expected signer authority rather than an independent High. The real problem in that function is the replay (`H-4`).
+
+### Findings from this section
+
+| ID | Type | Finding |
+|---|---|---|
+| `H-1` | High 🔴 | `deployToken` uses `create` on raw bytecode, dead on ZKsync Era |
+| `H-2` | High 🔴 | arbitrary `from` steals another user's approved tokens |
+| `H-3` | High 🔴 | `from = vault` mints unlimited tokens on L2 |
+| `H-4` | High 🔴 | signature replay drains the vault with one signature |
+| `I-1` | Informational | `INITIAL_SUPPLY` large literal, use `1e6` |
+| `I-2` | Informational | `L1Vault` zero address check (acknowledged) |
+| `I-3` | Informational | `DEPOSIT_LIMIT` should be `constant` |
+| `I-4` | Informational | `Deposit` emitted after the external call (no impact) |
+| `I-5` | Informational | unbounded `message` gas bomb (self-DoS) |
+| `I-6` | Informational | `L1Vault.token` should be `immutable` |
+
+All ten in [`audit_data/findings.md`](audit_data/findings.md).
+
+### Deliverables
+
+| File | What it is |
+|---|---|
+| [`audit_data/findings.md`](audit_data/findings.md) | working findings file, H → I |
+| [`audit_data/report.md`](audit_data/report.md) | report source, same template as Sections 3 to 6 |
+| [`audit_data/report.html`](audit_data/report.html) | styled single file, logo embedded |
+| [`audit_data/report.pdf`](audit_data/report.pdf) | the final client deliverable, 17 pages |
+
+### What I actually did
+
+1. **Reviewed `L1BossBridge`** and found the caller-supplied `from` (`H-2`) and the vault self-deposit (`H-3`)
+2. **Wrote both PoCs** and ran them with `-vvv`, `test_CanExploitFundsOfOtherUsers_AUDIT` and `test_InfiniteMintFromVault_AUDIT`
+3. **Learned how ECDSA verification works** from [`SignatureReplay.sol`](SignatureReplay.sol), a small EIP-712 example that is vulnerable to replay and front-running
+4. **Found the replay High** (`H-4`), wrote `test_SignatureReplayAttack_AUDIT` and proved it with `-vvv`
+5. **Logged the four Informationals** (`I-3` to `I-6`) and tagged the contracts inline with `@AUDIT-HIGH` and `@AUDIT-info`
+6. **Triaged the Slither High** on the low-level call as expected signer authority and put it in the personal remarks
+7. **Built the report set** through the same pipeline as Section 6, including the Personal Remarks section: `findings.md` → `report.md` → `report.html` → `report.pdf`
+
+### Day 25 — Key takeaways
+
+1. **Bridges fail at verification.** The Poly hack and this bridge share the same shape: the contract trusts a value it never checked.
+2. **Never trust a caller-supplied `from`.** Use `msg.sender` unless consent is proven in the message.
+3. **A self-transfer is still a deposit.** If the transfer is a no-op but the event fires, the mint happens anyway.
+4. **A signature needs a nonce.** Otherwise it is valid forever, and one small approval drains the vault.
+5. **Section 7 is done.** Four Highs and six Informationals, a PoC test behind every High, and a 17-page report.
+
+---
+
+*Days 23–25 of my [smart contract security journey](../README.md). Section 7 complete.*
