@@ -18,6 +18,7 @@ My working repo for learning **smart contract security** — auditing Solidity, 
 | 10–16 | Section 5 — TSwap Audit | ✅ Complete | Client onboarding, AMMs vs order books, liquidity pools, constant product formula, LP shares & provider risk, `forge coverage`, stateless fuzzing vs invariant testing, handlers & fuzzer wiring, Slither + Aderyn triage, manual review, 22 findings (2 High, 2 Medium, 1 Low, 17 Informational), 5 PoC tests + invariant suite, full report set | [**Section 5 notes →**](05-tswap_audit/README.md) · [**Report PDF →**](05-tswap_audit/audit_data/report.pdf) |
 | 17–22 | Section 6 — Thunder Loan Audit | ✅ Complete | Client onboarding, flash loans & arbitrage, upgradeable protocol, commit hash check, static analysis first (Slither: 26 contracts / 7 results, Aderyn: 2 High / 9 Low) and re-run for verification, interface + protocol manual review, failure to initialize, fee denomination bug, deposit fee inflation, upgrade storage-layout Medium, 13 findings (2 High 🔴, 1 Medium, 1 Low, 3 Questions, 6 Informational) with 5 PoC tests, full report set | [**Section 6 notes →**](06-thunder_loan/README.md) · [**Report PDF →**](06-thunder_loan/audit_data/report.pdf) |
 | 23–25 | Section 7 — Boss Bridge Audit | ✅ Complete | Client onboarding, L2 ↔ L1 bridging theory (escrow on deposit, attestation on withdrawal), `audit-by-ayaan` branch cut from `main` because the listed commit hash is stale, static analysis first (Slither: 22 contracts / 13 results, Aderyn: 1 High / 10 Low), known issues reviewed, manual review, ECDSA signature verification with `v`/`r`/`s` and `ecrecover`, Poly Network hack, `create` incompatibility with ZKsync Era, arbitrary `from`, vault self-deposit infinite mint, signature replay, 10 findings (4 High 🔴, 6 Informational) with 3 PoC tests, full report set | [**Section 7 notes →**](07-bridge_audit/README.md) · [**Report PDF →**](07-bridge_audit/audit_data/report.pdf) |
+| 26 | Section 8 — MEV & Governance | ✅ Complete | MEV (Maximal Extractable Value) and the mempool frontend, sandwich attacks (front-run + back-run), slippage bounds, MEV in the earlier TSwap (`M-1`) and Thunder Loan (flash loans, single oracle) audits, governance attacks via flash-loaned voting power, checkpoint/timelock/quorum defences — concepts and example code, no client repo | [**Section 8 notes →**](08-mev_governance/README.md) |
 
 ---
 
@@ -490,6 +491,23 @@ Full notes: **[Section 7 notes →](07-bridge_audit/README.md)**
 
 ---
 
+## Day 26 — What I learnt
+
+Day 26 closed the course with the two attacks that live above the contract: MEV and governance.
+
+- **MEV = Maximal Extractable Value.** It is the profit a block producer or bot extracts by choosing and ordering transactions — front-running, back-running, sandwiching, censoring.
+- **The MEV frontend is the mempool.** A bot sees a pending swap before it lands, buys ahead of it, lets the victim move the price, then sells after. The victim's only defence is the slippage bound on their own swap.
+- **MEV was already in the audits.** TSwap's `swapExactOutput` has no `maxInputAmount` (`M-1`), so a sandwich has no upper bound, and Thunder Loan's flash loans are the working capital for exactly this kind of trade, with a single TSwap oracle (`Q-1`) as the price it moves.
+- **Governance attacks buy votes.** A flash loan can supply voting power for one transaction, so a proposal path without historical snapshots plus a timelock is a takeover.
+- **The defences are boring and effective.** ERC20Votes checkpoints, a timelock, a quorum and a real voting period.
+- **No client repo this time.** Section 8 has no code to audit, only the concepts and the example flows.
+
+**Course complete:** Sections 1–8 — five audits (PasswordStore, PuppyRaffle, TSwap, Thunder Loan, Boss Bridge) and the concepts around them, every finding documented with a proof.
+
+Full notes: **[Section 8 notes →](08-mev_governance/README.md)**
+
+---
+
 ## Repo structure
 
 ```
@@ -557,6 +575,8 @@ security/
     │   ├── report.html              # styled single-file report
     │   └── report.pdf               # ✅ final audit report
     └── boss-bridge/                 # client repo
+└── 08-mev_governance/               # Section 8 — MEV & governance (concepts)
+    └── README.md                    # MEV, sandwich & governance notes
 ```
 
 Each **section** of the course gets its own numbered folder — the number matches the *section*, not the day. Folders that contain code are Foundry projects you can build and test directly.
